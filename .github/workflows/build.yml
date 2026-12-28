@@ -1,8 +1,7 @@
-name: Build Peak FPS Counter
+name: Build VizkoFPS v1.1.0
 
 on:
   push:
-    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
@@ -20,430 +19,406 @@ jobs:
         with:
           gradle-version: 8.14.3
 
-      - name: Generate project files
+      - name: Tulis source mod
         run: |
-          cat > settings.gradle <<'TS_EOF_0'
+          mkdir -p src/main/java/vizko/fps src/main/resources
+
+          cat > settings.gradle << 'EOF'
           pluginManagement {
               repositories {
-                  maven {
-                      name = 'Fabric'
-                      url = 'https://maven.fabricmc.net/'
-                  }
-                  mavenCentral()
+                  maven { url = 'https://maven.fabricmc.net/' }
                   gradlePluginPortal()
+                  mavenCentral()
               }
           }
+          rootProject.name = 'vizkofps'
+          EOF
 
-          rootProject.name = 'transparent-skin'
-          TS_EOF_0
-          cat > build.gradle <<'TS_EOF_1'
-          plugins {
-              id 'fabric-loom' version '1.11-SNAPSHOT'
-          }
-
-          version = '1.0.0'
-          group = 'com.vizkovico'
-
-          base {
-              archivesName = 'peak-fpsc'
-          }
-
-          repositories {
-              mavenCentral()
-          }
-
+          cat > build.gradle << 'EOF'
+          plugins { id 'fabric-loom' version '1.11-SNAPSHOT' }
+          version = '1.1.0'
           dependencies {
-              minecraft "com.mojang:minecraft:1.21.10"
-              mappings "net.fabricmc:yarn:1.21.10+build.3:v2"
-              modImplementation "net.fabricmc:fabric-loader:0.17.2"
-              modImplementation "net.fabricmc.fabric-api:fabric-api:0.138.4+1.21.10"
+              minecraft 'com.mojang:minecraft:1.21.10'
+              mappings loom.officialMojangMappings()
+              modImplementation 'net.fabricmc:fabric-loader:0.17.3'
+              modImplementation 'net.fabricmc.fabric-api:fabric-api:0.138.4+1.21.10'
           }
+          java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+          EOF
 
-          processResources {
-              inputs.property "version", project.version
-              filesMatching("fabric.mod.json") {
-                  expand "version": project.version
-              }
-          }
+          echo 'org.gradle.jvmargs=-Xmx2G' > gradle.properties
 
-          tasks.withType(JavaCompile).configureEach {
-              it.options.release = 21
-          }
-
-          java {
-              sourceCompatibility = JavaVersion.VERSION_21
-              targetCompatibility = JavaVersion.VERSION_21
-          }
-          TS_EOF_1
-          mkdir -p src/main/resources
-          cat > src/main/resources/fabric.mod.json <<'TS_EOF_2'
+          cat > src/main/resources/fabric.mod.json << 'EOF'
           {
             "schemaVersion": 1,
-            "id": "peakfpsc",
-            "version": "${version}",
-            "name": "Peak FPS Counter",
-            "description": "Counter FPS dengan min/avg/max, posisi, ukuran, dan fake FPS. Buka menu dengan /fpsc.",
-            "authors": ["Anonymous"],
-            "license": "MIT",
+            "id": "vizkofps",
+            "version": "1.1.0",
+            "name": "Vizko FPS",
             "environment": "client",
-            "entrypoints": {
-              "client": ["com.vizkovico.fpsc.FpsCounterMod"]
-            },
-            "depends": {
-              "fabricloader": ">=0.16.0",
-              "minecraft": "1.21.10",
-              "java": ">=21",
-              "fabric-api": "*"
-            }
+            "entrypoints": { "client": ["vizko.fps.VizkoFps"] },
+            "depends": { "minecraft": "1.21.10", "fabricloader": ">=0.17.0", "fabric-api": "*" }
           }
-          TS_EOF_2
-          mkdir -p src/main/java/com/vizkovico/fpsc
-          cat > src/main/java/com/vizkovico/fpsc/FpsCounterMod.java <<'TS_EOF_3'
-          package com.vizkovico.fpsc;
+          EOF
+
+          cat > src/main/java/vizko/fps/Config.java << 'EOF'
+          package vizko.fps;
 
           import com.google.gson.Gson;
-          import com.google.gson.GsonBuilder;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import net.fabricmc.loader.api.FabricLoader;
+
+          public class Config {
+              public boolean counter = true;
+              public boolean fake = false;
+              public boolean full = true;
+              public int interval = 1;
+              public int mode = 0;
+              public double multiplier = 2.0;
+              public int add = 100;
+              public int fixed = 240;
+              public int min = 200;
+              public int max = 300;
+              public int jitter = 5;
+              public double x = 0.01, y = 0.01;
+              public double sx = 1.0, sy = 1.0;
+
+              private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("vizkofps.json");
+
+              static Config load() {
+                  try {
+                      Config c = new Gson().fromJson(Files.readString(FILE), Config.class);
+                      if (c != null) return c;
+                  } catch (Exception ignored) {}
+                  return new Config();
+              }
+
+              void save() {
+                  try { Files.writeString(FILE, new Gson().toJson(this)); } catch (Exception ignored) {}
+              }
+          }
+          EOF
+
+          cat > src/main/java/vizko/fps/VizkoFps.java << 'EOF'
+          package vizko.fps;
+
+          import java.util.ArrayDeque;
+          import java.util.Random;
           import net.fabricmc.api.ClientModInitializer;
           import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
           import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
           import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-          import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
-          import net.fabricmc.loader.api.FabricLoader;
-          import net.minecraft.client.MinecraftClient;
-          import net.minecraft.client.gui.DrawContext;
-          import net.minecraft.client.gui.screen.Screen;
-          import net.minecraft.client.gui.widget.ButtonWidget;
-          import net.minecraft.client.gui.widget.SliderWidget;
-          import net.minecraft.text.Text;
+          import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.gui.GuiGraphics;
+          import net.minecraft.resources.ResourceLocation;
 
-          import java.io.Reader;
-          import java.nio.charset.StandardCharsets;
-          import java.nio.file.Files;
-          import java.nio.file.Path;
-          import java.util.ArrayDeque;
-          import java.util.Deque;
-          import java.util.function.IntConsumer;
-
-          public class FpsCounterMod implements ClientModInitializer {
-              private static boolean openRequested = false;
-              private static final Deque<long[]> SAMPLES = new ArrayDeque<>();
-              private static final long WINDOW_MS = 10_000L;
-              private static final Config CFG = new Config();
-              private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+          public class VizkoFps implements ClientModInitializer {
+              static Config cfg;
+              private static final Random RANDOM = new Random();
+              private static final ArrayDeque<Integer> HISTORY = new ArrayDeque<>();
+              private static String text = "";
+              private static long lastUpdate = 0;
+              private static boolean openMenu = false;
 
               @Override
               public void onInitializeClient() {
-                  CFG.load();
+                  cfg = Config.load();
 
-                  ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
-                          dispatcher.register(ClientCommandManager.literal("fpsc").executes(ctx -> {
-                              openRequested = true;
-                              return 1;
-                          })));
+                  ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) ->
+                      dispatcher.register(ClientCommandManager.literal("fpsc").executes(ctx -> {
+                          openMenu = true;
+                          return 1;
+                      })));
 
-                  ClientTickEvents.END_CLIENT_TICK.register(client -> {
-                      if (openRequested) {
-                          openRequested = false;
-                          client.setScreen(new FpsScreen(null));
+                  ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+                      if (openMenu) {
+                          openMenu = false;
+                          mc.setScreen(new FpsScreen());
                       }
                   });
 
-                  HudRenderCallback.EVENT.register((ctx, tickDelta) -> {
-                      try {
-                          render(ctx);
-                      } catch (Throwable ignored) {
+                  HudElementRegistry.addLast(ResourceLocation.fromNamespaceAndPath("vizkofps", "counter"),
+                      (graphics, delta) -> render(graphics));
+              }
+
+              static void reset() {
+                  HISTORY.clear();
+                  lastUpdate = 0;
+              }
+
+              private static int shownFps(int real) {
+                  if (!cfg.fake) return real;
+                  int value = switch (cfg.mode) {
+                      case 0 -> (int) Math.round(real * cfg.multiplier);
+                      case 1 -> real + cfg.add;
+                      case 2 -> cfg.fixed;
+                      default -> {
+                          int lo = Math.min(cfg.min, cfg.max);
+                          int hi = Math.max(cfg.min, cfg.max);
+                          yield lo + RANDOM.nextInt(hi - lo + 1);
                       }
-                  });
+                  };
+                  if (cfg.mode != 3 && cfg.jitter > 0) value += RANDOM.nextInt(cfg.jitter * 2 + 1) - cfg.jitter;
+                  return Math.max(1, value);
               }
 
-              // ------------------------------------------------------------------
-              // Statistik: sampel FPS selama 10 detik terakhir
-              // ------------------------------------------------------------------
-              private static int realFps() {
-                  return MinecraftClient.getInstance().getCurrentFps();
-              }
-
-              private static void sample(int fps) {
+              private static void update() {
                   long now = System.currentTimeMillis();
-                  SAMPLES.addLast(new long[]{now, fps});
-                  while (!SAMPLES.isEmpty() && now - SAMPLES.peekFirst()[0] > WINDOW_MS) {
-                      SAMPLES.removeFirst();
+                  if (lastUpdate != 0 && now - lastUpdate < cfg.interval * 1000L) return;
+                  lastUpdate = now;
+                  int fps = shownFps(Minecraft.getInstance().getFps());
+                  HISTORY.addLast(fps);
+                  while (HISTORY.size() > 60) HISTORY.removeFirst();
+                  if (cfg.full) {
+                      int lo = HISTORY.stream().mapToInt(i -> i).min().orElse(fps);
+                      int hi = HISTORY.stream().mapToInt(i -> i).max().orElse(fps);
+                      int avg = (int) Math.round(HISTORY.stream().mapToInt(i -> i).average().orElse(fps));
+                      text = fps + " FPS (" + lo + " MIN | " + avg + " AVG | " + hi + " MAX)";
+                  } else {
+                      text = fps + " FPS";
                   }
               }
 
-              private static int[] stats() {
-                  if (SAMPLES.isEmpty()) {
-                      int f = realFps();
-                      return new int[]{f, f, f};
-                  }
-                  long sum = 0;
-                  long min = Long.MAX_VALUE;
-                  long max = Long.MIN_VALUE;
-                  for (long[] s : SAMPLES) {
-                      sum += s[1];
-                      min = Math.min(min, s[1]);
-                      max = Math.max(max, s[1]);
-                  }
-                  return new int[]{(int) min, (int) (sum / SAMPLES.size()), (int) max};
+              private static void render(GuiGraphics g) {
+                  if (!cfg.counter) return;
+                  update();
+                  Minecraft mc = Minecraft.getInstance();
+                  float w = (float) (mc.font.width(Ui.text(text)) * cfg.sx);
+                  float h = (float) (mc.font.lineHeight * cfg.sy);
+                  float px = (float) (cfg.x * Math.max(0, g.guiWidth() - w));
+                  float py = (float) (cfg.y * Math.max(0, g.guiHeight() - h));
+                  g.pose().pushMatrix();
+                  g.pose().translate(px, py);
+                  g.pose().scale((float) cfg.sx, (float) cfg.sy);
+                  g.drawString(mc.font, Ui.text(text), 0, 0, 0xFFFFFFFF, true);
+                  g.pose().popMatrix();
               }
+          }
+          EOF
 
-              /** teks yang ditampilkan: fps (asli atau fake) + min/avg/max bila mode lengkap */
-              static String text(int[] st, int shownFps) {
-                  if (CFG.full) {
-                      return shownFps + " FPS (" + st[0] + " MIN | " + st[1] + " AVG | " + st[2] + " MAX)";
-                  }
-                  return shownFps + " FPS";
-              }
+          cat > src/main/java/vizko/fps/FpsScreen.java << 'EOF'
+          package vizko.fps;
 
-              static int shownFps() {
-                  return CFG.fakeOn ? CFG.fakeFps : realFps();
-              }
+          import java.util.function.DoubleConsumer;
+          import java.util.function.DoubleFunction;
+          import net.minecraft.client.gui.GuiGraphics;
+          import net.minecraft.client.gui.screens.Screen;
+          import net.minecraft.network.chat.Component;
 
-              private static void render(DrawContext ctx) {
-                  MinecraftClient mc = MinecraftClient.getInstance();
-                  if (mc.options.hudHidden) {
-                      return;
-                  }
-                  int real = realFps();
-                  sample(real);
-                  int[] st = stats();
-                  String t = text(st, shownFps());
-                  int sw = ctx.getScaledWindowWidth();
-                  int sh = ctx.getScaledWindowHeight();
-                  int x = Math.round(sw * CFG.x / 100f);
-                  int y = Math.round(sh * CFG.y / 100f);
-                  float sx = CFG.scaleW / 100f;
-                  float sy = CFG.scaleH / 100f;
-                  ctx.getMatrices().pushMatrix();
-                  ctx.getMatrices().translate(x, y);
-                  ctx.getMatrices().scale(sx, sy);
-                  ctx.drawTextWithShadow(mc.textRenderer, Text.literal(t), 0, 0, 0xFFFFFFFF);
-                  ctx.getMatrices().popMatrix();
-              }
+          public class FpsScreen extends Screen {
+              private static final String[] MODES = {"Kali", "Tambah", "Tetap", "Acak"};
+              private int colW;
 
-              // ------------------------------------------------------------------
-              // Config: config/peak-fpsc.json
-              // ------------------------------------------------------------------
-              static final class Config {
-                  int x = 1;
-                  int y = 1;
-                  int scaleW = 100;
-                  int scaleH = 100;
-                  boolean full = true;
-                  boolean fakeOn = false;
-                  int fakeFps = 144;
+              FpsScreen() { super(Component.literal("Vizko FPS")); }
 
-                  Path file() {
-                      return FabricLoader.getInstance().getConfigDir().resolve("peak-fpsc.json");
-                  }
+              @Override
+              protected void init() {
+                  Config c = VizkoFps.cfg;
+                  colW = Math.min(160, width / 2 - 8);
+                  int l = width / 2 - colW - 4;
+                  int r = width / 2 + 4;
 
-                  void load() {
-                      try {
-                          Path p = file();
-                          if (Files.exists(p)) {
-                              try (Reader r = Files.newBufferedReader(p, StandardCharsets.UTF_8)) {
-                                  Config c = GSON.fromJson(r, Config.class);
-                                  if (c != null) {
-                                      copyFrom(c);
-                                  }
-                              }
-                          }
-                      } catch (Throwable ignored) {
-                      }
-                      sanitize();
-                  }
+                  button(l, 0, "Counter: " + onOff(c.counter), () -> c.counter = !c.counter);
+                  button(l, 1, "Tampilan: " + (c.full ? "Lengkap" : "Simpel"), () -> c.full = !c.full);
+                  slider(l, 2, 1, 10, c.interval, v -> "Update: " + (int) Math.round(v) + " dtk", v -> c.interval = (int) Math.round(v));
+                  slider(l, 3, 0, 100, c.x * 100, v -> "Posisi X: " + (int) v + "%", v -> c.x = v / 100);
+                  slider(l, 4, 0, 100, c.y * 100, v -> "Posisi Y: " + (int) v + "%", v -> c.y = v / 100);
+                  slider(l, 5, 0.5, 3, c.sx, v -> String.format("Lebar: %.1f", v), v -> c.sx = v);
+                  slider(l, 6, 0.5, 3, c.sy, v -> String.format("Tinggi: %.1f", v), v -> c.sy = v);
 
-                  void save() {
-                      try {
-                          Files.writeString(file(), GSON.toJson(this), StandardCharsets.UTF_8);
-                      } catch (Throwable ignored) {
+                  button(r, 0, "Fake FPS: " + onOff(c.fake), () -> c.fake = !c.fake);
+                  button(r, 1, "Mode: " + MODES[c.mode], () -> c.mode = (c.mode + 1) % MODES.length);
+                  switch (c.mode) {
+                      case 0 -> slider(r, 2, 1, 10, c.multiplier, v -> String.format("Kali: x%.1f", v), v -> c.multiplier = v);
+                      case 1 -> slider(r, 2, 0, 1000, c.add, v -> "Tambah: +" + (int) v, v -> c.add = (int) v);
+                      case 2 -> slider(r, 2, 1, 2000, c.fixed, v -> "Tetap: " + (int) v, v -> c.fixed = (int) v);
+                      default -> {
+                          slider(r, 2, 1, 2000, c.min, v -> "Min: " + (int) v, v -> c.min = (int) v);
+                          slider(r, 3, 1, 2000, c.max, v -> "Max: " + (int) v, v -> c.max = (int) v);
                       }
                   }
-
-                  private void copyFrom(Config c) {
-                      x = c.x;
-                      y = c.y;
-                      scaleW = c.scaleW;
-                      scaleH = c.scaleH;
-                      full = c.full;
-                      fakeOn = c.fakeOn;
-                      fakeFps = c.fakeFps;
-                  }
-
-                  void sanitize() {
-                      x = clamp(x, 0, 100);
-                      y = clamp(y, 0, 100);
-                      scaleW = clamp(scaleW, 50, 250);
-                      scaleH = clamp(scaleH, 50, 250);
-                      fakeFps = clamp(fakeFps, 1, 999);
-                  }
+                  if (c.mode != 3) slider(r, 3, 0, 50, c.jitter, v -> "Goyang: " + (int) v, v -> c.jitter = (int) v);
+                  button(r, 5, "Reset semua", () -> VizkoFps.cfg = new Config());
+                  button(r, 6, "Selesai", this::onClose);
               }
 
-              static int clamp(int v, int lo, int hi) {
-                  return Math.max(lo, Math.min(hi, v));
+              private static String onOff(boolean b) { return b ? "ON" : "OFF"; }
+
+              private int rowY(int row) { return 20 + row * 22; }
+
+              private void button(int x, int row, String label, Runnable action) {
+                  boolean on = label.endsWith(": ON") || label.equals("Selesai");
+                  addRenderableWidget(M3Widget.button(x, rowY(row), colW, label, on, () -> {
+                      action.run();
+                      VizkoFps.reset();
+                      if (minecraft.screen == this) rebuildWidgets();
+                  }));
               }
 
-              // ------------------------------------------------------------------
-              // Menu /fpsc
-              // ------------------------------------------------------------------
-              static void rr(DrawContext c, int x, int y, int w, int h, int r, int col) {
-                  if (w <= 0 || h <= 0) {
-                      return;
-                  }
+              private void slider(int x, int row, double min, double max, double current,
+                                  DoubleFunction<String> label, DoubleConsumer setter) {
+                  double start = Math.max(0, Math.min(1, (current - min) / (max - min)));
+                  addRenderableWidget(M3Widget.slider(x, rowY(row), colW, start,
+                          t -> label.apply(min + t * (max - min)),
+                          t -> setter.accept(min + t * (max - min))));
+              }
+
+              @Override
+              public void renderBackground(GuiGraphics g, int mouseX, int mouseY, float delta) {
+                  g.fill(0, 0, width, height, 0x60000000);
+              Ui.round(g, width / 2 - colW - 12, 2, colW * 2 + 24, rowY(7) + 2, 12, Ui.SURFACE);
+              }
+
+              @Override
+              public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
+                  super.render(g, mouseX, mouseY, delta);
+                  g.drawCenteredString(font, Ui.text("Vizko FPS"), width / 2, 7, Ui.PRIMARY);
+              }
+
+              @Override
+              public void onClose() {
+                  VizkoFps.cfg.save();
+                  super.onClose();
+              }
+
+              @Override
+              public boolean isPauseScreen() { return false; }
+          }
+          EOF
+
+          mkdir -p src/main/resources/assets/vizkofps/font
+          F=src/main/resources/assets/vizkofps/font/custom.ttf
+          if [ -f font.ttf ]; then
+            cp font.ttf "$F"
+          else
+            curl -fsSL -o "$F" https://raw.githubusercontent.com/google/fonts/main/ofl/poppins/Poppins-Medium.ttf
+          fi
+          cat > src/main/resources/assets/vizkofps/font/custom.json << 'EOF'
+          { "providers": [
+            { "type": "ttf", "file": "vizkofps:custom.ttf", "size": 10.0, "oversample": 4.0, "shift": [0.0, 0.0] },
+            { "type": "reference", "id": "minecraft:default" }
+          ] }
+          EOF
+
+          cat > src/main/java/vizko/fps/Ui.java << 'EOF'
+          package vizko.fps;
+
+          import net.minecraft.client.gui.GuiGraphics;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.network.chat.FontDescription;
+          import net.minecraft.resources.ResourceLocation;
+
+          final class Ui {
+              static final int SURFACE = 0xF21C1B1F, CONTAINER = 0xFF2B2930, PRIMARY = 0xFFD0BCFF,
+                      ON_PRIMARY = 0xFF381E72, TEXT = 0xFFE6E1E5;
+
+              private static final FontDescription FONT =
+                      new FontDescription.Resource(ResourceLocation.fromNamespaceAndPath("vizkofps", "custom"));
+
+              static Component text(String s) {
+                  return Component.literal(s).withStyle(style -> style.withFont(FONT));
+              }
+
+              static void round(GuiGraphics g, int x, int y, int w, int h, int r, int color) {
                   r = Math.min(r, Math.min(w, h) / 2);
-                  if (r <= 0) {
-                      c.fill(x, y, x + w, y + h, col);
-                      return;
-                  }
-                  c.fill(x, y + r, x + w, y + h - r, col);
+                  g.fill(x, y + r, x + w, y + h - r, color);
                   for (int i = 0; i < r; i++) {
                       double d = r - i - 0.5;
-                      int inset = r - (int) Math.round(Math.sqrt(Math.max(0, r * r - d * d)));
-                      c.fill(x + inset, y + i, x + w - inset, y + i + 1, col);
-                      c.fill(x + inset, y + h - 1 - i, x + w - inset, y + h - i, col);
-                  }
-              }
-
-              static final class Slider extends SliderWidget {
-                  private final String label;
-                  private final int min;
-                  private final int max;
-                  private final IntConsumer setter;
-
-                  Slider(int x, int y, int w, int h, String label, int min, int max, int cur, IntConsumer setter) {
-                      super(x, y, w, h, Text.empty(), (cur - min) / (double) (max - min));
-                      this.label = label;
-                      this.min = min;
-                      this.max = max;
-                      this.setter = setter;
-                  }
-
-                  private int current() {
-                      return min + (int) Math.round(value * (max - min));
-                  }
-
-                  @Override
-                  protected void updateMessage() {
-                      setMessage(Text.empty());
-                  }
-
-                  @Override
-                  protected void applyValue() {
-                      setter.accept(current());
-                  }
-
-                  @Override
-                  public void renderWidget(DrawContext c, int mx, int my, float delta) {
-                      int x = getX();
-                      int y = getY();
-                      int w = getWidth();
-                      int h = getHeight();
-                      rr(c, x, y, w, h, 5, 0x26FFFFFF);
-                      MinecraftClient mc = MinecraftClient.getInstance();
-                      c.drawTextWithShadow(mc.textRenderer, Text.literal(label), x + 6, y + (h - 8) / 2, 0xFFE6E8EB);
-                      String v = String.valueOf(current());
-                      c.drawTextWithShadow(mc.textRenderer, Text.literal(v), x + w - 8 - mc.textRenderer.getWidth(v), y + (h - 8) / 2, 0xFFBFC5CE);
-                      int tx = x + 6;
-                      int tw = w - 12;
-                      int ty = y + h - 4;
-                      rr(c, tx, ty, tw, 3, 1, 0x33FFFFFF);
-                      int fill = (int) Math.round(tw * value);
-                      if (fill > 0) {
-                          rr(c, tx, ty, Math.max(3, fill), 3, 1, 0xFF3B82F6);
-                      }
-                      rr(c, tx + fill - 4, ty - 3, 8, 8, 4, 0xFFFFFFFF);
-                  }
-              }
-
-              static final class FpsScreen extends Screen {
-                  private final Screen parent;
-                  private int cardX;
-                  private int cardY;
-                  private int cardW;
-                  private int cardH;
-
-                  FpsScreen(Screen parent) {
-                      super(Text.literal("FPS Counter"));
-                      this.parent = parent;
-                  }
-
-                  private void btn(int x, int y, int w, int h, Runnable r) {
-                      ButtonWidget b = ButtonWidget.builder(Text.empty(), btn -> r.run()).dimensions(x, y, w, h).build();
-                      b.setAlpha(0f);
-                      this.addDrawableChild(b);
-                  }
-
-                  @Override
-                  protected void init() {
-                      cardW = Math.min(260, this.width - 24);
-                      cardH = 228;
-                      cardX = (this.width - cardW) / 2;
-                      cardY = Math.max(24, (this.height - cardH) / 2 - 10);
-                      int x = cardX + 8;
-                      int w = cardW - 16;
-                      int y = cardY + 34;
-                      btn(x, y, w, 20, () -> CFG.full = !CFG.full);
-                      addDrawableChild(new Slider(x, y + 22, w, 20, "Posisi X (%)", 0, 100, CFG.x, v -> CFG.x = v));
-                      addDrawableChild(new Slider(x, y + 44, w, 20, "Posisi Y (%)", 0, 100, CFG.y, v -> CFG.y = v));
-                      addDrawableChild(new Slider(x, y + 66, w, 20, "Lebar (%)", 50, 250, CFG.scaleW, v -> CFG.scaleW = v));
-                      addDrawableChild(new Slider(x, y + 88, w, 20, "Tinggi (%)", 50, 250, CFG.scaleH, v -> CFG.scaleH = v));
-                      btn(x, y + 110, w, 20, () -> CFG.fakeOn = !CFG.fakeOn);
-                      addDrawableChild(new Slider(x, y + 132, w, 20, "Fake FPS", 1, 999, CFG.fakeFps, v -> CFG.fakeFps = v));
-                      btn(x, cardY + cardH - 28, w, 20, this::close);
-                  }
-
-                  @Override
-                  public void renderBackground(DrawContext context, int mouseX, int mouseY, float delta) {
-                  }
-
-                  @Override
-                  public void render(DrawContext c, int mx, int my, float delta) {
-                      MinecraftClient mc = MinecraftClient.getInstance();
-                      c.fill(0, 0, this.width, this.height, 0x66000000);
-                      rr(c, cardX, cardY, cardW, cardH, 10, 0xD0101418);
-                      c.fill(cardX + 10, cardY + 1, cardX + cardW - 10, cardY + 2, 0x55FFFFFF);
-                      c.drawTextWithShadow(mc.textRenderer, Text.literal("FPS Counter"), cardX + 12, cardY + 9, 0xFFFFFFFF);
-                      c.fill(cardX + 10, cardY + 26, cardX + cardW - 10, cardY + 27, 0x22FFFFFF);
-                      int x = cardX + 8;
-                      int w = cardW - 16;
-                      int y = cardY + 34;
-                      row(c, mc, mx, my, x, y, w, "Mode: " + (CFG.full ? "Lengkap" : "Simpel"));
-                      row(c, mc, mx, my, x, y + 110, w, "Fake FPS: " + (CFG.fakeOn ? "ON" : "OFF"));
-                      String preview = text(stats(), shownFps());
-                      c.drawTextWithShadow(mc.textRenderer, Text.literal("Preview: " + preview), x + 4, y + 158, 0xFFBFC5CE);
-                      c.drawTextWithShadow(mc.textRenderer, Text.literal("Fake FPS hanya tampilan, FPS asli tetap."),
-                              x + 4, y + 172, 0xFF9A9AA0);
-                      row(c, mc, mx, my, x, cardY + cardH - 28, w, "< Tutup");
-                      super.render(c, mx, my, delta);
-                  }
-
-                  private void row(DrawContext c, MinecraftClient mc, int mx, int my, int x, int y, int w, String label) {
-                      boolean hover = mx >= x && mx < x + w && my >= y && my < y + 20;
-                      rr(c, x, y, w, 20, 5, hover ? 0x33FFFFFF : 0x26FFFFFF);
-                      c.drawTextWithShadow(mc.textRenderer, Text.literal(label), x + 6, y + 6, 0xFFE6E8EB);
-                  }
-
-                  @Override
-                  public boolean shouldPause() {
-                      return false;
-                  }
-
-                  @Override
-                  public void close() {
-                      CFG.sanitize();
-                      CFG.save();
-                      if (this.client != null) {
-                          this.client.setScreen(this.parent);
-                      }
+                      int in = (int) Math.round(r - Math.sqrt(r * r - d * d));
+                      g.fill(x + in, y + i, x + w - in, y + i + 1, color);
+                      g.fill(x + in, y + h - i - 1, x + w - in, y + h - i, color);
                   }
               }
           }
-          TS_EOF_3
+          EOF
+
+          cat > src/main/java/vizko/fps/M3Widget.java << 'EOF'
+          package vizko.fps;
+
+          import java.util.function.DoubleConsumer;
+          import java.util.function.DoubleFunction;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.gui.GuiGraphics;
+          import net.minecraft.client.gui.components.AbstractWidget;
+          import net.minecraft.client.gui.narration.NarrationElementOutput;
+          import net.minecraft.client.input.MouseButtonEvent;
+
+          class M3Widget extends AbstractWidget {
+              private final Runnable action;
+              private final DoubleFunction<String> label;
+              private final DoubleConsumer setter;
+              private final boolean active_;
+              private final String title;
+              private double value;
+
+              private M3Widget(int x, int y, int w, String title, boolean on, Runnable action,
+                               DoubleFunction<String> label, DoubleConsumer setter, double value) {
+                  super(x, y, w, 20, Ui.text(title));
+                  this.title = title;
+                  this.active_ = on;
+                  this.action = action;
+                  this.label = label;
+                  this.setter = setter;
+                  this.value = value;
+              }
+
+              static M3Widget button(int x, int y, int w, String title, boolean on, Runnable action) {
+                  return new M3Widget(x, y, w, title, on, action, null, null, 0);
+              }
+
+              static M3Widget slider(int x, int y, int w, double value, DoubleFunction<String> label, DoubleConsumer setter) {
+                  return new M3Widget(x, y, w, "", false, null, label, setter, value);
+              }
+
+              @Override
+              protected void renderWidget(GuiGraphics g, int mouseX, int mouseY, float delta) {
+                  var font = Minecraft.getInstance().font;
+                  int x = getX(), y = getY(), w = getWidth(), h = getHeight();
+                  if (setter == null) {
+                      Ui.round(g, x, y, w, h, 10, active_ ? Ui.PRIMARY : Ui.CONTAINER);
+                      if (isHovered()) Ui.round(g, x, y, w, h, 10, 0x18FFFFFF);
+                      var t = Ui.text(title);
+                      g.drawString(font, t, x + (w - font.width(t)) / 2, y + 6, active_ ? Ui.ON_PRIMARY : Ui.TEXT, false);
+                  } else {
+                      Ui.round(g, x, y, w, h, 8, Ui.CONTAINER);
+                      g.drawString(font, Ui.text(label.apply(value)), x + 8, y + 3, Ui.TEXT, false);
+                      int track = w - 16;
+                      int knob = x + 8 + (int) (value * track);
+                      Ui.round(g, x + 8, y + 15, track, 3, 1, 0xFF49454F);
+                      Ui.round(g, x + 8, y + 15, knob - x - 8, 3, 1, Ui.PRIMARY);
+                      Ui.round(g, knob - 3, y + 13, 6, 6, 3, Ui.PRIMARY);
+                  }
+              }
+
+              private void drag(double mouseX) {
+                  value = Math.max(0, Math.min(1, (mouseX - getX() - 8) / (getWidth() - 16)));
+                  setter.accept(value);
+                  VizkoFps.reset();
+              }
+
+              @Override
+              public void onClick(MouseButtonEvent event, boolean doubled) {
+                  if (setter == null) action.run();
+                  else drag(event.x());
+              }
+
+              @Override
+              protected void onDrag(MouseButtonEvent event, double dx, double dy) {
+                  if (setter != null) drag(event.x());
+              }
+
+              @Override
+              protected void updateWidgetNarration(NarrationElementOutput out) {
+                  defaultButtonNarrationText(out);
+              }
+          }
+          EOF
 
       - name: Build
         run: gradle build --no-daemon
 
       - uses: actions/upload-artifact@v4
         with:
-          name: peak-fpsc
+          name: vizkofps-v1.1.0-mc1.21.10
           path: build/libs/*.jar
